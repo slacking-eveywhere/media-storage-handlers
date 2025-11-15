@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/slacking-eveywhere/media-storage-handler/ui/colors"
 )
 
 // ButtonType represents which button is focused in the modal.
@@ -35,25 +36,26 @@ func New(title string) Model {
 		PathInput:     "",
 		FocusedInput:  0,
 		FocusedButton: ButtonCreate,
-		Width:         60,
-		Height:        15,
+		Width:         70,
+		Height:        20,
 	}
 }
 
 // Render renders the modal dialog.
-func (m Model) Render(glimmerColors map[string]lipgloss.Color) string {
-	// Colors
-	borderColor := glimmerColors["pink"]
-	titleColor := glimmerColors["purple"]
-	labelColor := glimmerColors["blue"]
-	inputColor := lipgloss.Color("#1F2937") // Dark text for input
-	inputBorderColor := glimmerColors["blue"]
-	buttonColor := glimmerColors["green"]
-	buttonFocusColor := glimmerColors["orange"]
+func (m Model) Render() string {
+	// Colors from centralized color package
+	borderColor := colors.Pink
+	titleColor := colors.Purple
+	labelColor := colors.Blue
+	inputColor := colors.Foreground // Dark text for input
+	inputBorderColor := colors.Blue
+	buttonColor := colors.Green
+	buttonFocusColor := colors.Orange
 
 	// Title
 	titleStyle := lipgloss.NewStyle().
 		Foreground(titleColor).
+		Background(colors.Background).
 		Bold(true).
 		Align(lipgloss.Center).
 		Width(m.Width - 4)
@@ -77,9 +79,11 @@ func (m Model) Render(glimmerColors map[string]lipgloss.Color) string {
 
 	nameLabel := labelStyle.Render("Name:")
 	nameInputStr := m.NameInput
+
 	if nameInputStr == "" {
 		nameInputStr = "Enter profile name..."
 	}
+
 	var nameField string
 	if m.FocusedInput == 0 {
 		nameField = inputStyleFocused.Render(nameInputStr + "█")
@@ -93,6 +97,7 @@ func (m Model) Render(glimmerColors map[string]lipgloss.Color) string {
 	if pathInputStr == "" {
 		pathInputStr = "Enter root path..."
 	}
+
 	var pathField string
 	if m.FocusedInput == 1 {
 		pathField = inputStyleFocused.Render(pathInputStr + "█")
@@ -185,8 +190,10 @@ func (m Model) Render(glimmerColors map[string]lipgloss.Color) string {
 	// Modal box
 	modalStyle := lipgloss.NewStyle().
 		Width(m.Width).
-		BorderStyle(lipgloss.DoubleBorder()).
+		BorderStyle(lipgloss.ThickBorder()).
 		BorderForeground(borderColor).
+		Background(colors.BackgroundLight).
+		Foreground(colors.Foreground).
 		Padding(1, 2).
 		Align(lipgloss.Center)
 

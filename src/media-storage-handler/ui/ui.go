@@ -8,29 +8,10 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/slacking-eveywhere/media-storage-handler/models"
 	"github.com/slacking-eveywhere/media-storage-handler/scanner"
+	"github.com/slacking-eveywhere/media-storage-handler/ui/colors"
 	"github.com/slacking-eveywhere/media-storage-handler/ui/footer"
 	"github.com/slacking-eveywhere/media-storage-handler/ui/modal"
 )
-
-// Glimmer color palette - light theme with off-white background
-var (
-	// Primary colors - darker for visibility on white
-	glimmerPurple = lipgloss.Color("#7C3AED")
-	glimmerPink   = lipgloss.Color("#EC4899")
-	glimmerBlue   = lipgloss.Color("#0891B2")
-	glimmerGreen  = lipgloss.Color("#059669")
-	glimmerYellow = lipgloss.Color("#D97706")
-	glimmerOrange = lipgloss.Color("#EA580C")
-
-	// UI colors - light theme with soft off-white
-	glimmerBg      = lipgloss.Color("#e7a8a8ff") // Soft off-white
-	glimmerBgLight = lipgloss.Color("#413030ff") // Pure white for contrast
-	glimmerFg      = lipgloss.Color("#1F2937")
-	glimmerBorder  = lipgloss.Color("#18191bff")
-	glimmerAccent  = lipgloss.Color("#8B5CF6")
-)
-
-var mainBg = lipgloss.NewStyle().Background(lipgloss.Color("#e7a8a8ff"))
 
 // Pane represents which pane is currently focused.
 type Pane int
@@ -62,10 +43,10 @@ func New() Model {
 	return Model{
 		focusedPane: PaneProfiles,
 		profiles: []models.Profile{
-			{Name: "📂 Movies Collection", RootPath: "/workdir/media-storage-handlers/tests/data_dir/films"},
-			{Name: "📂 Series Collection", RootPath: "/workdir/media-storage-handlers/tests/data_dir/series"},
-			{Name: "📂 Test Data", RootPath: "/workdir/media-storage-handlers/tests/data_dir"},
-			{Name: "➕ Create New Profile...", RootPath: ""},
+			{Name: "Movies Collection", RootPath: "/workdir/media-storage-handlers/tests/data_dir/films"},
+			{Name: "Series Collection", RootPath: "/workdir/media-storage-handlers/tests/data_dir/series"},
+			{Name: "Test Data", RootPath: "/workdir/media-storage-handlers/tests/data_dir"},
+			{Name: "Create New Profile...", RootPath: ""},
 		},
 		selected:       0,
 		files:          []models.FileInfo{},
@@ -257,9 +238,10 @@ func (m Model) handleModalInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	default:
 		// Add character to input
 		if len(msg.String()) == 1 {
-			if m.modal.FocusedInput == 0 {
+			switch m.modal.FocusedInput {
+			case 0:
 				m.modal.NameInput += msg.String()
-			} else if m.modal.FocusedInput == 1 {
+			case 1:
 				m.modal.PathInput += msg.String()
 			}
 		}
@@ -398,8 +380,8 @@ func (m Model) View() string {
 	}
 
 	// Calculate dimensions
-	footerHeight := 4
-	contentHeight := m.height - footerHeight
+	footerHeight := 2
+	contentHeight := m.height - footerHeight - 1
 
 	// Render components
 	profilePane := m.renderProfilePane(contentHeight)
@@ -424,22 +406,15 @@ func (m Model) View() string {
 	mainView := lipgloss.JoinVertical(lipgloss.Left, content, footer)
 
 	// Place the view with background filling the space
-	placedView := lipgloss.Place(m.width, m.height, lipgloss.Left, lipgloss.Top, mainView, lipgloss.WithWhitespaceBackground(glimmerBg))
+	placedView := lipgloss.Place(m.width, m.height, lipgloss.Left, lipgloss.Top, mainView)
 
 	// If modal is shown, overlay it
 	if m.showModal {
-		colors := map[string]lipgloss.Color{
-			"pink":   glimmerPink,
-			"purple": glimmerPurple,
-			"blue":   glimmerBlue,
-			"yellow": glimmerYellow,
-			"green":  glimmerGreen,
-			"orange": glimmerOrange,
-		}
-		modalView := m.modal.Render(colors)
+		modalView := m.modal.Render()
 
 		// Place modal centered on the background view
-		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, modalView, lipgloss.WithWhitespaceBackground(glimmerBg))
+		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, modalView)
+
 	}
 
 	return placedView
@@ -447,9 +422,9 @@ func (m Model) View() string {
 
 // paneStyle creates a style for a pane with optional focus highlighting.
 func (m Model) paneStyle(width, height int, focused bool) lipgloss.Style {
-	borderColor := glimmerBorder
+	borderColor := colors.Border
 	if focused {
-		borderColor = glimmerPink
+		borderColor = colors.Pink
 	}
 
 	return lipgloss.NewStyle().
@@ -457,30 +432,27 @@ func (m Model) paneStyle(width, height int, focused bool) lipgloss.Style {
 		Height(height).
 		BorderStyle(lipgloss.ThickBorder()).
 		BorderForeground(borderColor).
+		BorderBackground(colors.Background).
+		Background(colors.Background).
 		Padding(1, 2)
 }
 
 // renderProfilePane renders the left pane with profile list.
 func (m Model) renderProfilePane(height int) string {
 	title := lipgloss.NewStyle().
-		Foreground(glimmerPurple).
+		Foreground(colors.Purple).
+		Background(colors.Background).
 		Bold(true).
-		Render("📁 PROFILES")
-
-	// Debug info
-	debugInfo := lipgloss.NewStyle().
-		Foreground(glimmerOrange).
-		Faint(true).
-		Render(fmt.Sprintf("Selected: %d, Focused: %v", m.selected, m.focusedPane == PaneProfiles))
+		Render("PROFILES")
 
 	var items []string
 	for i, profile := range m.profiles {
 		cursor := " "
-		style := lipgloss.NewStyle().Foreground(glimmerFg)
+		style := lipgloss.NewStyle().Foreground(colors.Foreground).Background(colors.Background)
 
 		if i == m.selected {
 			cursor = "▶"
-			style = style.Foreground(glimmerYellow).Bold(true)
+			style = style.Foreground(colors.Yellow).Bold(true)
 		}
 
 		items = append(items, fmt.Sprintf("%s %s", cursor, style.Render(profile.Name)))
@@ -488,19 +460,19 @@ func (m Model) renderProfilePane(height int) string {
 
 	list := lipgloss.JoinVertical(lipgloss.Left, items...)
 
-	return lipgloss.JoinVertical(lipgloss.Left, title, debugInfo, "", list)
+	return lipgloss.JoinVertical(lipgloss.Left, title, "", list)
 }
 
 // renderFilePane renders the middle pane with file list.
 func (m Model) renderFilePane(height int) string {
 	title := lipgloss.NewStyle().
-		Foreground(glimmerBlue).
+		Foreground(colors.Blue).
 		Bold(true).
-		Render("📄 FILES")
+		Render("FILES")
 
 	if len(m.files) == 0 {
 		placeholder := lipgloss.NewStyle().
-			Foreground(glimmerFg).
+			Foreground(colors.Foreground).
 			Faint(true).
 			Render("Select a profile to view files...")
 		return lipgloss.JoinVertical(lipgloss.Left, title, "", placeholder)
@@ -508,18 +480,18 @@ func (m Model) renderFilePane(height int) string {
 
 	// Debug info
 	debugInfo := lipgloss.NewStyle().
-		Foreground(glimmerOrange).
+		Foreground(colors.Orange).
 		Faint(true).
 		Render(fmt.Sprintf("Files: %d, Selected: %d", len(m.files), m.selectedFile))
 
 	var items []string
 	for i, file := range m.files {
 		cursor := " "
-		style := lipgloss.NewStyle().Foreground(glimmerFg)
+		style := lipgloss.NewStyle().Foreground(colors.Foreground)
 
 		if i == m.selectedFile {
 			cursor = "▶"
-			style = style.Foreground(glimmerYellow).Bold(true)
+			style = style.Foreground(colors.Yellow).Bold(true)
 		}
 
 		// Indentation based on depth
@@ -578,13 +550,15 @@ func formatSize(size int64) string {
 // renderDetailPane renders the right pane with file details.
 func (m Model) renderDetailPane(height int) string {
 	title := lipgloss.NewStyle().
-		Foreground(glimmerGreen).
+		Foreground(colors.Green).
+		Background(colors.Background).
 		Bold(true).
-		Render("ℹ️  DETAILS")
+		Render("DETAILS")
 
 	if len(m.files) == 0 || m.selectedFile >= len(m.files) {
 		placeholder := lipgloss.NewStyle().
-			Foreground(glimmerFg).
+			Foreground(colors.Foreground).
+			Background(colors.Background).
 			Faint(true).
 			Render("Select a file to view details...")
 		return lipgloss.JoinVertical(lipgloss.Left, title, "", placeholder)
@@ -593,11 +567,13 @@ func (m Model) renderDetailPane(height int) string {
 	file := m.files[m.selectedFile]
 
 	labelStyle := lipgloss.NewStyle().
-		Foreground(glimmerBlue).
+		Foreground(colors.Blue).
+		Background(colors.Background).
 		Bold(true)
 
 	valueStyle := lipgloss.NewStyle().
-		Foreground(glimmerFg)
+		Background(colors.Background).
+		Foreground(colors.Foreground)
 
 	details := []string{
 		fmt.Sprintf("%s %s", labelStyle.Render("Name:"), valueStyle.Render(file.Name)),
@@ -642,17 +618,17 @@ func (m Model) renderFooter() string {
 	switch m.focusedPane {
 	case PaneFiles:
 		keys = []footer.LeftFooterDescription{
-			{"TAB", "Switch Pane"},
-			{"↑↓", "Navigate"},
-			{"ENTER/SPACE", "Expand/Collapse"},
-			{"ESC", "Quit"},
+			{Key: "TAB", Description: "Switch Pane"},
+			{Key: "↑↓", Description: "Navigate"},
+			{Key: "ENTER/SPACE", Description: "Expand/Collapse"},
+			{Key: "ESC", Description: "Quit"},
 		}
 	default:
 		keys = []footer.LeftFooterDescription{
-			{"TAB", "Switch Pane"},
-			{"↑↓", "Navigate"},
-			{"ENTER", "Select"},
-			{"ESC", "Quit"},
+			{Key: "TAB", Description: "Switch Pane"},
+			{Key: "↑↓", Description: "Navigate"},
+			{Key: "ENTER", Description: "Select"},
+			{Key: "ESC", Description: "Quit"},
 		}
 	}
 
