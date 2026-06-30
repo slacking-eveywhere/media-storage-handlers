@@ -112,9 +112,20 @@ db-down: ## Stop the dev stack (keeps bind-mounted data)
 
 .PHONY: db-purge
 db-purge: ## Stop the dev stack and delete its bind-mounted data on disk
-	$(COMPOSE) down --remove-orphans
+	$(COMPOSE) down -v --remove-orphans
+	@mkdir -p $(DOCKER_DIR)
+	@echo "db-purge: removing root-owned bind data under $(DOCKER_DIR)/ via a throwaway container"
 	docker run --rm -v $(CURDIR)/$(DOCKER_DIR):/docker alpine:3.20 \
-		sh -c 'rm -rf /docker/postgres/data /docker/pgadmin /docker/app/ssh'
+		sh -ceu 'rm -rf /docker/postgres/data /docker/pgadmin /docker/app/ssh; echo "  container: removed postgres/data, pgadmin, app/ssh"'
+	@if [ -e "$(DOCKER_DIR)/postgres/data" ] || [ -e "$(DOCKER_DIR)/pgadmin" ] || [ -e "$(DOCKER_DIR)/app/ssh" ]; then \
+		echo "db-purge: ERROR: data still present after purge; nothing was deleted." >&2; \
+		echo "  The container deletes paths on the docker DAEMON host. If your daemon is" >&2; \
+		echo "  remote (or the bind path does not exist there), $(CURDIR)/$(DOCKER_DIR) is not" >&2; \
+		echo "  what got mounted. Remove $(DOCKER_DIR)/ manually on the daemon host." >&2; \
+		exit 1; \
+	fi
+	@$(MAKE) --no-print-directory docker-dirs
+	@echo "db-purge: done — bind data removed and clean directories recreated"
 
 .PHONY: stack-up
 stack-up: docker-dirs ## Start the full stack including the app over SSH
