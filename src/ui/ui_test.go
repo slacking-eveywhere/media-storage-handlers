@@ -1,0 +1,249 @@
+package ui
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
+
+	"github.com/slacking-eveywhere/media-storage-handler/internal/media"
+	"github.com/slacking-eveywhere/media-storage-handler/internal/scanner"
+)
+
+// memRepo is an in-memory ui.Repo used to drive the TUI without a database. It
+// mirrors the production adapter's contract: reads return stored state, while
+// AddFolder validates the path on disk and Scan reads the filesystem before
+// updating the stored items.
+type memRepo struct {
+	folders []Folder
+	items   map[int][]media.Item
+	nextID  int
+}
+
+func newMemRepo() *memRepo {
+	return &memRepo{items: map[int][]media.Item{}, nextID: 1}
+}
+
+func (r *memRepo) Folders(context.Context) ([]Folder, error) {
+	out := make([]Folder, len(r.folders))
+	copy(out, r.folders)
+	return out, nil
+}
+
+func (r *memRepo) Items(_ context.Context, folderID int) ([]media.Item, error) {
+	return r.items[folderID], nil
+}
+
+func (r *memRepo) AddFolder(_ context.Context, name, rootPath string, t media.Type) (Folder, error) {
+	if info, err := os.Stat(rootPath); err != nil || !info.IsDir() {
+		return Folder{}, os.ErrNotExist
+	}
+	f := Folder{ID: r.nextID, Name: name, RootPath: rootPath, Type: t}
+	r.nextID++
+	r.folders = append(r.folders, f)
+	return f, nil
+}
+
+func (r *memRepo) SetFolderType(_ context.Context, folderID int, t media.Type) error {
+	for i := range r.folders {
+		if r.folders[i].ID == folderID {
+			r.folders[i].Type = t
+		}
+	}
+	return nil
+}
+
+func (r *memRepo) DeleteFolder(_ context.Context, folderID int) error {
+	for i := range r.folders {
+		if r.folders[i].ID == folderID {
+			r.folders = append(r.folders[:i], r.folders[i+1:]...)
+			break
+		}
+	}
+	delete(r.items, folderID)
+	return nil
+}
+
+func (r *memRepo) Scan(_ context.Context, f Folder) (int, error) {
+	items, err := scanner.Scan(f.RootPath, f.Type)
+	if err != nil {
+		return 0, err
+	}
+	r.items[f.ID] = items
+	return len(items), nil
+}
+
+// seededRepo returns a repo whose demo folders are already registered and
+// scanned, simulating a database that has been populated by `msh seed`.
+func seededRepo(t *testing.T, root string) *memRepo {
+	t.Helper()
+	r := newMemRepo()
+	ctx := context.Background()
+	defs := []struct {
+		dir, name string
+		typ       media.Type
+	}{
+		{"movies", "Movies", media.Movie},
+		{"series", "Series", media.Serie},
+		{"music", "Music", media.Music},
+		{"documents", "Documents", media.Document},
+	}
+	for _, d := range defs {
+		f, err := r.AddFolder(ctx, d.name, filepath.Join(root, d.dir), d.typ)
+		if err != nil {
+			t.Fatalf("seed AddFolder %s: %v", d.name, err)
+		}
+		if _, err := r.Scan(ctx, f); err != nil {
+			t.Fatalf("seed Scan %s: %v", d.name, err)
+		}
+	}
+	return r
+}
+
+// buildTUIFixture creates a minimal multi-type tree the TUI can browse.
+func buildTUIFixture(t *testing.T) string {
+	t.Helper()
+	root := t.TempDir()
+	files := []string{
+		"movies/The Matrix (1999)/The Matrix (1999).mkv",
+		"movies/Blade Runner (1982)/Blade Runner (1982).mp4",
+		"series/Firefly (2002)/S01E01 Serenity.mkv",
+		"music/Daft Punk/Discovery/01 - One More Time.mp3",
+		"documents/notes.txt",
+	}
+	for _, f := range files {
+		full := filepath.Join(root, filepath.FromSlash(f))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root
+}
+
+// send drives the model through Update with a key string, mirroring how Bubble
+// Tea delivers keystrokes, and returns the updated concrete model.
+func send(t *testing.T, m Model, key string) Model {
+	t.Helper()
+	var msg tea.Msg
+	switch key {
+	case "down":
+		msg = tea.KeyMsg{Type: tea.KeyDown}
+	case "up":
+		msg = tea.KeyMsg{Type: tea.KeyUp}
+	case "tab":
+		msg = tea.KeyMsg{Type: tea.KeyTab}
+	case "enter":
+		msg = tea.KeyMsg{Type: tea.KeyEnter}
+	default:
+		msg = tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune(key)}
+	}
+	updated, _ := m.Update(msg)
+	return updated.(Model)
+}
+
+func sized(t *testing.T, m Model) Model {
+	t.Helper()
+	updated, _ := m.Update(tea.WindowSizeMsg{Width: 140, Height: 45})
+	return updated.(Model)
+}
+
+func init() {
+	// Force a deterministic color profile so View output is stable in CI.
+	lipgloss.SetColorProfile(0)
+}
+
+// TestTUIListsMediaFromDB is a technical (not unit) test: it boots the whole
+// model against a populated repository (the database stand-in), sizes it, and
+// exercises navigation across panes, asserting that the stored media titles
+// surface in the rendered views. This is the behaviour invoked by
+// `make test-gui` through tests/gui_smoke.sh.
+func TestTUIListsMediaFromDB(t *testing.T) {
+	root := buildTUIFixture(t)
+	m := sized(t, New(seededRepo(t, root)))
+
+	view := m.View()
+	for _, want := range []string{"FOLDERS", "ITEMS", "DETAILS", "Movies", "The Matrix", "Blade Runner"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("movies view missing %q\n%s", want, view)
+		}
+	}
+
+	m = send(t, m, "down")
+	if !strings.Contains(m.View(), "Firefly") {
+		t.Fatalf("series view missing Firefly\n%s", m.View())
+	}
+
+	m = send(t, m, "down")
+	if !strings.Contains(m.View(), "One More Time") {
+		t.Fatalf("music view missing track title\n%s", m.View())
+	}
+
+	m = send(t, m, "down")
+	if !strings.Contains(m.View(), "notes.txt") {
+		t.Fatalf("documents view missing notes.txt\n%s", m.View())
+	}
+}
+
+// TestTUIEmptyWithoutData asserts that with an empty database the model shows no
+// items and prompts the user to scan, rather than reading the filesystem.
+func TestTUIEmptyWithoutData(t *testing.T) {
+	root := buildTUIFixture(t)
+	r := newMemRepo()
+	ctx := context.Background()
+	// A registered but unscanned folder: the DB has the folder, no items.
+	if _, err := r.AddFolder(ctx, "Movies", filepath.Join(root, "movies"), media.Movie); err != nil {
+		t.Fatal(err)
+	}
+	m := sized(t, New(r))
+
+	if strings.Contains(m.View(), "The Matrix") {
+		t.Fatalf("model rendered filesystem data without a scan\n%s", m.View())
+	}
+	if !strings.Contains(m.View(), "Press 's' to scan") {
+		t.Fatalf("expected scan prompt for empty folder\n%s", m.View())
+	}
+
+	// Pressing 's' scans the folder into the repo; items then appear.
+	m = send(t, m, "s")
+	if !strings.Contains(m.View(), "The Matrix") {
+		t.Fatalf("items not loaded after scan\n%s", m.View())
+	}
+}
+
+// TestTUIDetailsPane focuses the items pane, selects an item and asserts that
+// the details pane renders the parsed metadata pulled from the repository.
+func TestTUIDetailsPane(t *testing.T) {
+	root := buildTUIFixture(t)
+	m := sized(t, New(seededRepo(t, root)))
+
+	m = send(t, m, "tab") // focus items pane
+	view := m.View()
+	if !strings.Contains(view, "Year") || !strings.Contains(view, "1982") {
+		t.Fatalf("details pane missing movie metadata\n%s", view)
+	}
+}
+
+// TestTUITypeCycle verifies pressing 't' re-types a folder via the repository.
+func TestTUITypeCycle(t *testing.T) {
+	root := buildTUIFixture(t)
+	r := newMemRepo()
+	if _, err := r.AddFolder(context.Background(), "Mixed", filepath.Join(root, "documents"), media.Document); err != nil {
+		t.Fatal(err)
+	}
+	m := sized(t, New(r))
+
+	if !strings.Contains(m.View(), "[document]") {
+		t.Fatalf("expected document type label\n%s", m.View())
+	}
+	m = send(t, m, "t")
+	if !strings.Contains(m.View(), "[movie]") {
+		t.Fatalf("expected type to cycle to movie\n%s", m.View())
+	}
+}
