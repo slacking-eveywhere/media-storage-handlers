@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -176,18 +177,16 @@ func printItems(items []media.Item) {
 }
 
 func summarise(it media.Item) string {
-	switch it.Type {
-	case media.Movie:
-		return "year=" + it.Meta["year"]
-	case media.Serie:
-		return "episodes=" + it.Meta["episodes"]
-	case media.Music:
-		return it.Meta["artist"] + " / " + it.Meta["album"]
-	case media.Ebook:
-		return it.Meta["author"] + " (" + it.Meta["format"] + ")"
-	default:
+	var parts []string
+	for _, k := range []string{"role", "year", "artist", "album", "track", "author", "collection", "format"} {
+		if v := it.Meta[k]; v != "" {
+			parts = append(parts, k+"="+v)
+		}
+	}
+	if len(parts) == 0 {
 		return "." + it.Meta["extension"]
 	}
+	return strings.Join(parts, " ")
 }
 
 func cmdScan(args []string) error {

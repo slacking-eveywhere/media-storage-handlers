@@ -20,6 +20,7 @@ import (
 
 	"github.com/slacking-eveywhere/media-storage-handler/internal/logging"
 	"github.com/slacking-eveywhere/media-storage-handler/internal/media"
+	"github.com/slacking-eveywhere/media-storage-handler/internal/media/types"
 	"github.com/slacking-eveywhere/media-storage-handler/ui/colors"
 	"github.com/slacking-eveywhere/media-storage-handler/ui/footer"
 	"github.com/slacking-eveywhere/media-storage-handler/ui/modal"
@@ -75,12 +76,18 @@ type Model struct {
 	height      int
 	focusedPane Pane
 
-	folders      []Folder
-	selected     int // 0 == "Add folder", i>=1 == folders[i-1]
+	folders  []Folder
+	selected int // 0 == "Add folder", i>=1 == folders[i-1]
+
+	// items are the raw database rows for the selected folder; nodes is the
+	// per-type projection of those rows for the directory addressed by nav.
 	items        []media.Item
-	selectedItem int
-	status       string
-	loadErr      string
+	nav          []string
+	nodes        []types.Node
+	selectedNode int
+
+	status  string
+	loadErr string
 
 	ready         bool
 	showModal     bool
@@ -140,10 +147,13 @@ func (m *Model) loadFolders() {
 	m.loadItems()
 }
 
-// loadItems reloads the items of the selected folder from the database.
+// loadItems reloads the items of the selected folder from the database and
+// rebuilds the projected nodes for the root navigation level.
 func (m *Model) loadItems() {
 	m.items = nil
-	m.selectedItem = 0
+	m.nav = nil
+	m.nodes = nil
+	m.selectedNode = 0
 
 	idx := m.folderIndex()
 	if idx < 0 || idx >= len(m.folders) {
@@ -157,6 +167,20 @@ func (m *Model) loadItems() {
 	}
 	m.loadErr = ""
 	m.items = items
+	m.recomputeNodes()
+}
+
+// recomputeNodes rebuilds the items pane projection for the current folder and
+// navigation breadcrumb, resetting the selection to the top.
+func (m *Model) recomputeNodes() {
+	m.nodes = nil
+	m.selectedNode = 0
+	idx := m.folderIndex()
+	if idx < 0 || idx >= len(m.folders) {
+		return
+	}
+	f := m.folders[idx]
+	m.nodes = types.For(f.Type).Nodes(f.RootPath, m.items, m.nav)
 }
 
 // Update handles incoming messages.
@@ -222,9 +246,47 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if m.focusedPane == PaneFolders {
 			return m.openFolderModal()
 		}
+		if m.focusedPane == PaneItems {
+			m.descend()
+		}
+		return m, nil
+
+	case "right", "l":
+		if m.focusedPane == PaneItems {
+			m.descend()
+		}
+		return m, nil
+
+	case "backspace", "left", "h":
+		if m.focusedPane == PaneItems {
+			m.ascend()
+		}
 		return m, nil
 	}
 	return m, nil
+}
+
+// descend opens the selected container node, pushing its segment onto the
+// navigation breadcrumb and reprojecting the items pane.
+func (m *Model) descend() {
+	if m.selectedNode < 0 || m.selectedNode >= len(m.nodes) {
+		return
+	}
+	n := m.nodes[m.selectedNode]
+	if !n.Container {
+		return
+	}
+	m.nav = append(m.nav, n.Segment)
+	m.recomputeNodes()
+}
+
+// ascend leaves the current directory, popping the navigation breadcrumb.
+func (m *Model) ascend() {
+	if len(m.nav) == 0 {
+		return
+	}
+	m.nav = m.nav[:len(m.nav)-1]
+	m.recomputeNodes()
 }
 
 func (m *Model) moveUp() {
@@ -235,8 +297,8 @@ func (m *Model) moveUp() {
 			m.loadItems()
 		}
 	case PaneItems:
-		if m.selectedItem > 0 {
-			m.selectedItem--
+		if m.selectedNode > 0 {
+			m.selectedNode--
 		}
 	}
 }
@@ -249,8 +311,8 @@ func (m *Model) moveDown() {
 			m.loadItems()
 		}
 	case PaneItems:
-		if m.selectedItem < len(m.items)-1 {
-			m.selectedItem++
+		if m.selectedNode < len(m.nodes)-1 {
+			m.selectedNode++
 		}
 	}
 }
@@ -292,16 +354,28 @@ func (m *Model) cycleType() {
 
 func (m Model) openFolderModal() (tea.Model, tea.Cmd) {
 	m.showModal = true
+	opts := typeOptions()
 	if idx := m.folderIndex(); idx >= 0 {
-		m.modal = modal.New("Edit Folder")
+		m.modal = modal.New("Edit Folder", opts, m.folders[idx].Type)
 		m.modal.NameInput = m.folders[idx].Name
 		m.modal.PathInput = m.folders[idx].RootPath
 		m.editingFolder = idx
 	} else {
-		m.modal = modal.New("Add Folder")
+		m.modal = modal.New("Add Folder", opts, media.Document)
 		m.editingFolder = -1
 	}
 	return m, nil
+}
+
+// typeOptions builds the modal's type selector from the registered handlers, so
+// the available types and their labels stay defined in the types package.
+func typeOptions() []modal.TypeOption {
+	handlers := types.All()
+	opts := make([]modal.TypeOption, 0, len(handlers))
+	for _, h := range handlers {
+		opts = append(opts, modal.TypeOption{Type: h.Type(), Label: h.Label()})
+	}
+	return opts
 }
 
 func (m Model) handleModalInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
@@ -311,63 +385,69 @@ func (m Model) handleModalInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case "tab":
-		m.modal.FocusedInput = (m.modal.FocusedInput + 1) % 3
+		m.modal.FocusedInput = (m.modal.FocusedInput + 1) % 4
 		m.afterFocusChange()
 		return m, nil
 
 	case "shift+tab":
-		m.modal.FocusedInput = (m.modal.FocusedInput + 2) % 3
+		m.modal.FocusedInput = (m.modal.FocusedInput + 3) % 4
 		m.afterFocusChange()
 		return m, nil
 
 	case "left":
-		if m.modal.FocusedInput == 2 {
+		if m.modal.FocusedInput == modal.FocusButtons {
 			m.modal.FocusedButton = modal.ButtonType((int(m.modal.FocusedButton) + 2) % 3)
 		}
 		return m, nil
 
 	case "right":
-		if m.modal.FocusedInput == 2 {
+		if m.modal.FocusedInput == modal.FocusButtons {
 			m.modal.FocusedButton = modal.ButtonType((int(m.modal.FocusedButton) + 1) % 3)
 		}
 		return m, nil
 
 	case "up":
-		if m.modal.FocusedInput == 1 && len(m.modal.Suggestions) > 0 {
+		if m.modal.FocusedInput == modal.FocusPath && len(m.modal.Suggestions) > 0 {
 			if m.modal.SelectedSuggestion > 0 {
 				m.modal.SelectedSuggestion--
 			} else {
 				m.modal.SelectedSuggestion = -1
 			}
 		}
+		if m.modal.FocusedInput == modal.FocusType && m.modal.TypeIndex > 0 {
+			m.modal.TypeIndex--
+		}
 		return m, nil
 
 	case "down":
-		if m.modal.FocusedInput == 1 && len(m.modal.Suggestions) > 0 {
+		if m.modal.FocusedInput == modal.FocusPath && len(m.modal.Suggestions) > 0 {
 			if m.modal.SelectedSuggestion < len(m.modal.Suggestions)-1 {
 				m.modal.SelectedSuggestion++
 			}
+		}
+		if m.modal.FocusedInput == modal.FocusType && m.modal.TypeIndex < len(m.modal.Types)-1 {
+			m.modal.TypeIndex++
 		}
 		return m, nil
 
 	case "enter":
 		// On the path field, enter accepts the highlighted suggestion (and lets
 		// the user drill deeper) rather than submitting the form.
-		if m.modal.FocusedInput == 1 && m.modal.SelectedSuggestion >= 0 &&
+		if m.modal.FocusedInput == modal.FocusPath && m.modal.SelectedSuggestion >= 0 &&
 			m.modal.SelectedSuggestion < len(m.modal.Suggestions) {
 			m.modal.PathInput = m.modal.Suggestions[m.modal.SelectedSuggestion]
 			m.refreshSuggestions()
 			return m, nil
 		}
-		if m.modal.FocusedInput == 2 {
+		if m.modal.FocusedInput == modal.FocusButtons {
 			return m.applyModal()
 		}
 		return m, nil
 
 	case "backspace":
-		if m.modal.FocusedInput == 0 && len(m.modal.NameInput) > 0 {
+		if m.modal.FocusedInput == modal.FocusName && len(m.modal.NameInput) > 0 {
 			m.modal.NameInput = m.modal.NameInput[:len(m.modal.NameInput)-1]
-		} else if m.modal.FocusedInput == 1 && len(m.modal.PathInput) > 0 {
+		} else if m.modal.FocusedInput == modal.FocusPath && len(m.modal.PathInput) > 0 {
 			m.modal.PathInput = m.modal.PathInput[:len(m.modal.PathInput)-1]
 			m.refreshSuggestions()
 		}
@@ -376,9 +456,9 @@ func (m Model) handleModalInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	default:
 		if len(msg.String()) == 1 {
 			switch m.modal.FocusedInput {
-			case 0:
+			case modal.FocusName:
 				m.modal.NameInput += msg.String()
-			case 1:
+			case modal.FocusPath:
 				m.modal.PathInput += msg.String()
 				m.refreshSuggestions()
 			}
@@ -390,7 +470,7 @@ func (m Model) handleModalInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 // afterFocusChange recomputes path suggestions when the path field gains focus
 // and clears them otherwise.
 func (m *Model) afterFocusChange() {
-	if m.modal.FocusedInput == 1 {
+	if m.modal.FocusedInput == modal.FocusPath {
 		m.refreshSuggestions()
 		return
 	}
@@ -433,18 +513,15 @@ func (m Model) applyModal() (tea.Model, tea.Cmd) {
 
 	case modal.ButtonCreate:
 		if m.modal.NameInput != "" && m.modal.PathInput != "" {
-			t := media.Document
-			if m.editingFolder >= 0 && m.editingFolder < len(m.folders) {
-				t = m.folders[m.editingFolder].Type
-			}
+			t := m.modal.SelectedType()
 			if _, err := m.repo.AddFolder(m.ctx, m.modal.NameInput, m.modal.PathInput, t); err != nil {
 				logging.Error("add folder %q: %v", m.modal.PathInput, err)
 				m.loadErr = err.Error()
 				m.showModal = false
 				return m, nil
 			}
-			logging.Info("folder %q added at %q", m.modal.NameInput, m.modal.PathInput)
-			m.status = "folder added; press 's' to scan it"
+			logging.Info("folder %q added at %q (type %s)", m.modal.NameInput, m.modal.PathInput, t)
+			m.status = "folder saved; press 's' to scan it"
 		}
 		m.showModal = false
 		m.loadFolders()
@@ -543,43 +620,54 @@ func (m Model) renderItemPane() string {
 		errLine := lipgloss.NewStyle().Foreground(colors.Red).Render("error: " + m.loadErr)
 		return lipgloss.JoinVertical(lipgloss.Left, title, "", errLine)
 	}
-	if len(m.items) == 0 {
+
+	crumb := "/"
+	if len(m.nav) > 0 {
+		crumb = "/ " + strings.Join(m.nav, " / ")
+	}
+	crumbLine := lipgloss.NewStyle().Foreground(colors.Subtext).Render(crumb)
+
+	if len(m.nodes) == 0 {
 		msg := "No items. Press 's' to scan."
+		if len(m.nav) > 0 {
+			msg = "Empty. Press backspace to go up."
+		}
 		placeholder := lipgloss.NewStyle().Foreground(colors.Subtext).Render(msg)
-		return lipgloss.JoinVertical(lipgloss.Left, title, "", placeholder)
+		return lipgloss.JoinVertical(lipgloss.Left, title, crumbLine, "", placeholder)
 	}
 
 	count := lipgloss.NewStyle().Foreground(colors.Subtext).
-		Render(fmt.Sprintf("%d items", len(m.items)))
+		Render(fmt.Sprintf("%d items", len(m.nodes)))
 
 	var rows []string
-	for i, it := range m.items {
+	for i, n := range m.nodes {
 		cursor := " "
 		style := lipgloss.NewStyle().Foreground(colors.Foreground)
-		if i == m.selectedItem {
+		if i == m.selectedNode {
 			cursor = "▶"
 			style = style.Foreground(colors.Yellow).Bold(true)
 		}
-		icon := typeIcon(it.Type)
-		size := ""
-		if it.Size > 0 {
-			size = lipgloss.NewStyle().Foreground(colors.Subtext).Render(" " + formatSize(it.Size))
-		}
-		rows = append(rows, fmt.Sprintf("%s %s %s%s", cursor, icon, style.Render(it.Title), size))
+		rows = append(rows, fmt.Sprintf("%s %s %s", cursor, nodeIcon(n), style.Render(truncate(n.Label, 40))))
 	}
 	list := lipgloss.JoinVertical(lipgloss.Left, rows...)
-	return lipgloss.JoinVertical(lipgloss.Left, title, count, "", list)
+	return lipgloss.JoinVertical(lipgloss.Left, title, crumbLine, count, "", list)
 }
 
 func (m Model) renderDetailPane() string {
 	title := lipgloss.NewStyle().Foreground(colors.Green).Bold(true).Render("DETAILS")
 
-	if len(m.items) == 0 || m.selectedItem >= len(m.items) {
+	if m.selectedNode < 0 || m.selectedNode >= len(m.nodes) {
 		placeholder := lipgloss.NewStyle().Foreground(colors.Subtext).Render("Select an item to view its metadata.")
 		return lipgloss.JoinVertical(lipgloss.Left, title, "", placeholder)
 	}
 
-	it := m.items[m.selectedItem]
+	node := m.nodes[m.selectedNode]
+	if node.Item == nil {
+		hint := lipgloss.NewStyle().Foreground(colors.Subtext).Render("Folder — press enter to open.")
+		return lipgloss.JoinVertical(lipgloss.Left, title, "", hint)
+	}
+
+	it := *node.Item
 	label := lipgloss.NewStyle().Foreground(colors.Blue).Bold(true)
 	value := lipgloss.NewStyle().Foreground(colors.Foreground)
 
@@ -587,7 +675,9 @@ func (m Model) renderDetailPane() string {
 		fmt.Sprintf("%s %s", label.Render("Title:"), value.Render(it.Title)),
 		fmt.Sprintf("%s %s", label.Render("Type:"), value.Render(string(it.Type))),
 		fmt.Sprintf("%s %s", label.Render("Path:"), value.Render(it.Path)),
-		fmt.Sprintf("%s %s", label.Render("Size:"), value.Render(formatSize(it.Size))),
+	}
+	if it.Size > 0 {
+		lines = append(lines, fmt.Sprintf("%s %s", label.Render("Size:"), value.Render(formatSize(it.Size))))
 	}
 	if !it.ModTime.IsZero() {
 		lines = append(lines, fmt.Sprintf("%s %s", label.Render("Modified:"), value.Render(it.ModTime.Format("2006-01-02 15:04:05"))))
@@ -632,9 +722,37 @@ func (m Model) renderFooter() string {
 			footer.LeftFooterDescription{Key: "t", Description: "Type"},
 			footer.LeftFooterDescription{Key: "ENTER", Description: "Edit"})
 	}
+	if m.focusedPane == PaneItems {
+		keys = append(keys,
+			footer.LeftFooterDescription{Key: "→/ENTER", Description: "Open"},
+			footer.LeftFooterDescription{Key: "←/BKSP", Description: "Up"})
+	}
 	keys = append(keys, footer.LeftFooterDescription{Key: "ESC", Description: "Quit"})
 
 	return footer.New(screen, keys, m.width).Render()
+}
+
+func nodeIcon(n types.Node) string {
+	if n.Container {
+		return "📁"
+	}
+	if n.Item != nil {
+		return typeIcon(n.Item.Type)
+	}
+	return "📄"
+}
+
+// truncate shortens s to at most max runes, appending an ellipsis, so a long
+// label cannot wrap and disturb the pane layout.
+func truncate(s string, max int) string {
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	if max < 1 {
+		return ""
+	}
+	return string(r[:max-1]) + "…"
 }
 
 func typeIcon(t media.Type) string {

@@ -4,6 +4,7 @@ package modal
 import (
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/slacking-eveywhere/media-storage-handler/internal/media"
 	"github.com/slacking-eveywhere/media-storage-handler/ui/colors"
 )
 
@@ -16,24 +17,46 @@ const (
 	ButtonCreate
 )
 
+// Focus zones, cycled with TAB.
+const (
+	FocusName int = iota
+	FocusPath
+	FocusType
+	FocusButtons
+)
+
 // MaxSuggestions caps how many path suggestions are offered at once.
 const MaxSuggestions = 5
 
-// contentHeight is the fixed number of text rows the modal body always
-// occupies, so the box never resizes as the suggestion list changes length:
+// Fixed geometry. The body always occupies the same number of rows so the box
+// never resizes as the suggestion list or type selector changes:
 //
-//	title(1) + gap(1) + name label(1) + name field(3) + gap(1) +
-//	path label(1) + path field(3) + suggestions(MaxSuggestions+1) +
-//	gap(1) + buttons(3)
-const contentHeight = 1 + 1 + 1 + 3 + 1 + 1 + 3 + (MaxSuggestions + 1) + 1 + 3
+//	left column = name label(1) + name field(3) + gap(1) +
+//	              path label(1) + path field(3) + suggestions(MaxSuggestions+1)
+//	body        = title(1) + gap(1) + columns(leftHeight) + gap(1) + buttons(3)
+const (
+	fieldHeight   = 3
+	leftHeight    = 1 + fieldHeight + 1 + 1 + fieldHeight + (MaxSuggestions + 1)
+	contentHeight = 1 + 1 + leftHeight + 1 + 3
+)
 
-// Model represents the state of a modal dialog.
+// TypeOption is one selectable media TYPE in the right-hand selector.
+type TypeOption struct {
+	Type  media.Type
+	Label string
+}
+
+// Model represents the state of the add/edit folder modal.
 type Model struct {
 	Title         string
 	NameInput     string
 	PathInput     string
-	FocusedInput  int // 0 = name, 1 = path, 2 = buttons
+	FocusedInput  int // FocusName | FocusPath | FocusType | FocusButtons
 	FocusedButton ButtonType
+
+	// Types lists the selectable media types; TypeIndex is the chosen one.
+	Types     []TypeOption
+	TypeIndex int
 
 	// Suggestions holds up to MaxSuggestions candidate paths for the path
 	// field; SelectedSuggestion indexes the highlighted one, or -1 for none.
@@ -43,19 +66,35 @@ type Model struct {
 	Width int
 }
 
-// New creates a new modal model.
-func New(title string) Model {
+// New creates a modal with the given title, type options and pre-selected type.
+func New(title string, opts []TypeOption, selected media.Type) Model {
+	idx := 0
+	for i, o := range opts {
+		if o.Type == selected {
+			idx = i
+		}
+	}
 	return Model{
 		Title:              title,
-		FocusedInput:       0,
+		Types:              opts,
+		TypeIndex:          idx,
+		FocusedInput:       FocusName,
 		FocusedButton:      ButtonCreate,
 		SelectedSuggestion: -1,
-		Width:              64,
+		Width:              78,
 	}
 }
 
-// Render renders the modal dialog. It draws on the terminal's own dark
-// background (no opaque fills) so it stays consistent with the rest of the TUI.
+// SelectedType returns the media TYPE currently chosen in the selector.
+func (m Model) SelectedType() media.Type {
+	if m.TypeIndex >= 0 && m.TypeIndex < len(m.Types) {
+		return m.Types[m.TypeIndex].Type
+	}
+	return media.Document
+}
+
+// Render draws the modal on the terminal's own background (no opaque fills) so
+// it stays consistent with the rest of the TUI, at a fixed height.
 func (m Model) Render() string {
 	inner := m.Width - 4 // content area inside the modal padding
 
@@ -66,22 +105,15 @@ func (m Model) Render() string {
 		Width(inner).
 		Render(m.Title)
 
-	label := lipgloss.NewStyle().Foreground(colors.Blue).Bold(true)
+	const gap = 2
+	leftWidth := inner * 2 / 3
+	rightWidth := inner - leftWidth - gap
 
-	rows := []string{
-		title,
-		"",
-		label.Render("Name:"),
-		m.field(m.NameInput, "Enter a name…", inner, m.FocusedInput == 0),
-		"",
-		label.Render("Path:"),
-		m.field(m.PathInput, "Enter a path…", inner, m.FocusedInput == 1),
-		m.suggestionsBlock(inner),
-		"",
-		m.buttons(inner),
-	}
+	left := lipgloss.NewStyle().Width(leftWidth).Render(m.leftColumn(leftWidth))
+	right := lipgloss.NewStyle().Width(rightWidth).Render(m.rightColumn())
+	columns := lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", right)
 
-	content := lipgloss.JoinVertical(lipgloss.Left, rows...)
+	content := lipgloss.JoinVertical(lipgloss.Left, title, "", columns, "", m.buttons(inner))
 
 	return lipgloss.NewStyle().
 		Width(m.Width).
@@ -92,10 +124,51 @@ func (m Model) Render() string {
 		Render(content)
 }
 
-// field renders a single bordered text input.
-func (m Model) field(value, placeholder string, inner int, focused bool) string {
+// leftColumn renders the name and path inputs plus the suggestion list.
+func (m Model) leftColumn(width int) string {
+	label := lipgloss.NewStyle().Foreground(colors.Blue).Bold(true)
+	rows := []string{
+		label.Render("Name:"),
+		m.field(m.NameInput, "Enter a name…", width, m.FocusedInput == FocusName),
+		"",
+		label.Render("Path:"),
+		m.field(m.PathInput, "Enter a path…", width, m.FocusedInput == FocusPath),
+		m.suggestionsBlock(width),
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, rows...)
+}
+
+// rightColumn renders the radio-style type selector (exactly one selected).
+func (m Model) rightColumn() string {
+	label := lipgloss.NewStyle().Foreground(colors.Blue).Bold(true)
+	rows := []string{label.Render("Type:")}
+	for i, o := range m.Types {
+		rows = append(rows, m.radio(o.Label, i == m.TypeIndex, m.FocusedInput == FocusType))
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, rows...)
+}
+
+// radio renders one type option. The selected option is always marked; when the
+// selector is focused the selected option is highlighted.
+func (m Model) radio(label string, selected, focused bool) string {
+	mark := "○"
+	style := lipgloss.NewStyle().Foreground(colors.Foreground)
+	if selected {
+		mark = "●"
+		style = style.Foreground(colors.Green)
+		if focused {
+			style = style.Foreground(colors.Orange).Bold(true)
+		}
+	} else if focused {
+		style = style.Foreground(colors.Subtext)
+	}
+	return style.Render(mark + " " + label)
+}
+
+// field renders a single bordered text input of the given outer width.
+func (m Model) field(value, placeholder string, width int, focused bool) string {
 	style := lipgloss.NewStyle().
-		Width(inner-2).
+		Width(width-4).
 		Padding(0, 1).
 		BorderStyle(lipgloss.RoundedBorder()).
 		BorderForeground(colors.Border).
@@ -110,15 +183,14 @@ func (m Model) field(value, placeholder string, inner int, focused bool) string 
 		style = style.Foreground(colors.Subtext)
 		text = placeholder
 	}
-	return style.Render(text)
+	return style.Render(truncateTail(text, width-4))
 }
 
 // suggestionsBlock renders the path suggestion list. It always occupies exactly
-// MaxSuggestions+1 rows (one hint line plus one row per slot), padding with
-// blank lines, so the modal keeps a constant height regardless of how many
-// suggestions are available or whether the path field is focused.
-func (m Model) suggestionsBlock(inner int) string {
-	active := m.FocusedInput == 1 && len(m.Suggestions) > 0
+// MaxSuggestions+1 rows (a hint line plus one row per slot), so the modal keeps
+// a constant height regardless of how many suggestions are available.
+func (m Model) suggestionsBlock(width int) string {
+	active := m.FocusedInput == FocusPath && len(m.Suggestions) > 0
 
 	lines := make([]string, 0, MaxSuggestions+1)
 	if active {
@@ -138,15 +210,14 @@ func (m Model) suggestionsBlock(inner int) string {
 			cursor = "▶ "
 			style = style.Foreground(colors.Yellow).Bold(true)
 		}
-		lines = append(lines, cursor+style.Render(truncatePath(m.Suggestions[i], inner-3)))
+		lines = append(lines, cursor+style.Render(truncateTail(m.Suggestions[i], width-3)))
 	}
-	return lipgloss.NewStyle().Width(inner).Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
+	return lipgloss.NewStyle().Width(width).Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
 }
 
-// truncatePath shortens a path to at most max runes, keeping the more
-// meaningful tail and prefixing an ellipsis, so a long suggestion can never
-// wrap onto a second row and change the modal height.
-func truncatePath(s string, max int) string {
+// truncateTail shortens s to at most max runes, keeping the meaningful tail and
+// prefixing an ellipsis, so a long value can never wrap and change the height.
+func truncateTail(s string, max int) string {
 	if max < 1 {
 		max = 1
 	}
@@ -162,7 +233,7 @@ func truncatePath(s string, max int) string {
 
 // buttons renders the Cancel / Delete / Create row.
 func (m Model) buttons(inner int) string {
-	onButtons := m.FocusedInput == 2
+	onButtons := m.FocusedInput == FocusButtons
 
 	cancel := m.button("Cancel", onButtons && m.FocusedButton == ButtonCancel)
 	del := m.button("Delete", onButtons && m.FocusedButton == ButtonDelete)

@@ -210,11 +210,24 @@ func TestTUIListsMediaFromDB(t *testing.T) {
 		t.Fatalf("series view missing Firefly\n%s", m.View())
 	}
 
-	m = send(t, m, "down")
+	// Music drills artist -> album -> track from the database rows.
+	m = send(t, m, "down") // select the Music folder
+	m = send(t, m, "tab")  // focus the items pane
+	if !strings.Contains(m.View(), "Daft Punk") {
+		t.Fatalf("music view missing artist\n%s", m.View())
+	}
+	m = send(t, m, "enter") // descend into the artist
+	if !strings.Contains(m.View(), "Discovery") {
+		t.Fatalf("music view missing album\n%s", m.View())
+	}
+	m = send(t, m, "enter") // descend into the album
 	if !strings.Contains(m.View(), "One More Time") {
 		t.Fatalf("music view missing track title\n%s", m.View())
 	}
 
+	// Documents render as a tree; the root file surfaces directly.
+	m = send(t, m, "tab") // items -> details
+	m = send(t, m, "tab") // details -> folders
 	m = send(t, m, "down")
 	if !strings.Contains(m.View(), "notes.txt") {
 		t.Fatalf("documents view missing notes.txt\n%s", m.View())
@@ -344,5 +357,32 @@ func TestModalPathSuggestions(t *testing.T) {
 	m = send(t, m, "enter")
 	if m.modal.PathInput == "" || !strings.HasPrefix(filepath.Base(m.modal.PathInput), "alp") {
 		t.Fatalf("accepting a suggestion did not fill the path: %q", m.modal.PathInput)
+	}
+}
+
+// TestModalTypeSelection drives the redesigned modal to its right-hand type
+// selector, picks a non-default TYPE, and asserts the created folder is stored
+// with that TYPE.
+func TestModalTypeSelection(t *testing.T) {
+	root := t.TempDir()
+	r := newMemRepo()
+	m := sized(t, New(r))
+
+	m = send(t, m, "enter") // open Add Folder (name field)
+	m = typeRunes(t, m, "My Movies")
+	m = send(t, m, "tab") // -> path field
+	m = typeRunes(t, m, root)
+	m = send(t, m, "tab")  // -> type selector
+	m = send(t, m, "down") // document -> movie
+	if m.modal.SelectedType() != media.Movie {
+		t.Fatalf("selected type = %s, want movie", m.modal.SelectedType())
+	}
+
+	m = send(t, m, "tab")   // -> buttons (Create focused)
+	m = send(t, m, "enter") // activate Create
+
+	folders, _ := r.Folders(context.Background())
+	if len(folders) != 1 || folders[0].Type != media.Movie {
+		t.Fatalf("created folder = %+v, want one movie folder", folders)
 	}
 }

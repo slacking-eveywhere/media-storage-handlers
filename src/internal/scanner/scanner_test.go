@@ -60,131 +60,112 @@ func buildFixture(t *testing.T) string {
 	return root
 }
 
-func titles(items []media.Item) map[string]media.Item {
+// byBase indexes scanned items by the base name of their path.
+func byBase(items []media.Item) map[string]media.Item {
 	m := make(map[string]media.Item, len(items))
 	for _, it := range items {
-		m[it.Title] = it
+		m[filepath.Base(it.Path)] = it
 	}
 	return m
 }
 
-func TestScanDocuments(t *testing.T) {
-	root := filepath.Join(buildFixture(t), "documents")
-	items, err := Scan(root, media.Document)
-	if err != nil {
-		t.Fatalf("scan: %v", err)
+// TestScanStoresEveryFile asserts the scanner is exhaustive: it records one row
+// per regular file, recursively, regardless of TYPE. Storage is the whole tree;
+// the type-specific projection happens later (internal/media/types).
+func TestScanStoresEveryFile(t *testing.T) {
+	cases := []struct {
+		dir   string
+		typ   media.Type
+		count int
+	}{
+		{"documents", media.Document, 4},
+		{"movies", media.Movie, 4},
+		{"series", media.Serie, 5},
+		{"music", media.Music, 5},
+		{"ebooks", media.Ebook, 3},
 	}
-	if len(items) != 4 {
-		t.Fatalf("got %d documents, want 4: %v", len(items), items)
-	}
-	for _, it := range items {
-		if it.Type != media.Document {
-			t.Errorf("item %q has type %s, want document", it.Title, it.Type)
+	root := buildFixture(t)
+	for _, c := range cases {
+		items, err := Scan(filepath.Join(root, c.dir), c.typ)
+		if err != nil {
+			t.Fatalf("scan %s: %v", c.dir, err)
 		}
-		if it.Size == 0 {
-			t.Errorf("item %q reported zero size", it.Title)
+		if len(items) != c.count {
+			t.Errorf("scan %s: got %d files, want %d", c.dir, len(items), c.count)
+		}
+		for _, it := range items {
+			if it.Type != c.typ {
+				t.Errorf("scan %s: %q has type %s, want %s", c.dir, it.Title, it.Type, c.typ)
+			}
+			if it.Size == 0 {
+				t.Errorf("scan %s: %q reported zero size", c.dir, it.Title)
+			}
+			if it.Meta["extension"] == "" {
+				t.Errorf("scan %s: %q missing extension meta", c.dir, it.Title)
+			}
 		}
 	}
 }
 
-func TestScanMovies(t *testing.T) {
-	root := filepath.Join(buildFixture(t), "movies")
-	items, err := Scan(root, media.Movie)
+// TestScanMovieMeta checks the movie handler enriches each file: the video gets
+// the year and a video role, the subtitle gets a subtitle role.
+func TestScanMovieMeta(t *testing.T) {
+	items, err := Scan(filepath.Join(buildFixture(t), "movies"), media.Movie)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
-	if len(items) != 3 {
-		t.Fatalf("got %d movies, want 3: %v", len(items), items)
+	files := byBase(items)
+	video := files["The Matrix (1999).mkv"]
+	if video.Meta["year"] != "1999" || video.Meta["role"] != "video" || video.Meta["container"] != "mkv" {
+		t.Errorf("matrix video meta = %v", video.Meta)
 	}
-	byTitle := titles(items)
-	matrix, ok := byTitle["The Matrix"]
-	if !ok {
-		t.Fatalf("The Matrix not found: %v", items)
-	}
-	if matrix.Meta["year"] != "1999" {
-		t.Errorf("The Matrix year = %q, want 1999", matrix.Meta["year"])
-	}
-	if matrix.Meta["subtitle"] != "The Matrix (1999).srt" {
-		t.Errorf("The Matrix subtitle = %q", matrix.Meta["subtitle"])
-	}
-	if filepath.Ext(matrix.Path) != ".mkv" {
-		t.Errorf("The Matrix path = %q, want a .mkv file", matrix.Path)
+	sub := files["The Matrix (1999).srt"]
+	if sub.Meta["role"] != "subtitle" || sub.Meta["year"] != "1999" {
+		t.Errorf("matrix subtitle meta = %v", sub.Meta)
 	}
 }
 
-func TestScanSeries(t *testing.T) {
-	root := filepath.Join(buildFixture(t), "series")
-	items, err := Scan(root, media.Serie)
+// TestScanSeriesMeta checks an episode file carries its season and episode.
+func TestScanSeriesMeta(t *testing.T) {
+	items, err := Scan(filepath.Join(buildFixture(t), "series"), media.Serie)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
-	if len(items) != 2 {
-		t.Fatalf("got %d series, want 2: %v", len(items), items)
-	}
-	byTitle := titles(items)
-	bb, ok := byTitle["Breaking Bad"]
-	if !ok {
-		t.Fatalf("Breaking Bad not found: %v", items)
-	}
-	if len(bb.Children) != 3 {
-		t.Fatalf("Breaking Bad has %d episodes, want 3", len(bb.Children))
-	}
-	if bb.Children[0].Title != "S01E01" {
-		t.Errorf("first episode = %q, want S01E01", bb.Children[0].Title)
-	}
-	if bb.Meta["year"] != "2008" {
-		t.Errorf("Breaking Bad year = %q, want 2008", bb.Meta["year"])
+	ep := byBase(items)["S01E02 Cat's in the Bag.mkv"]
+	if ep.Meta["season"] != "1" || ep.Meta["episode"] != "2" || ep.Meta["year"] != "2008" {
+		t.Errorf("episode meta = %v", ep.Meta)
 	}
 }
 
-func TestScanMusic(t *testing.T) {
-	root := filepath.Join(buildFixture(t), "music")
-	items, err := Scan(root, media.Music)
+// TestScanMusicMeta checks a track carries artist, album and track number.
+func TestScanMusicMeta(t *testing.T) {
+	items, err := Scan(filepath.Join(buildFixture(t), "music"), media.Music)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
-	if len(items) != 4 {
-		t.Fatalf("got %d tracks, want 4: %v", len(items), items)
+	track := byBase(items)["01 - Speak to Me.flac"]
+	if track.Meta["artist"] != "Pink Floyd" || track.Meta["album"] != "The Dark Side of the Moon" {
+		t.Errorf("track meta = %v", track.Meta)
 	}
-	byTitle := titles(items)
-	speak, ok := byTitle["Speak to Me"]
-	if !ok {
-		t.Fatalf("Speak to Me not found: %v", items)
-	}
-	if speak.Meta["artist"] != "Pink Floyd" || speak.Meta["album"] != "The Dark Side of the Moon" {
-		t.Errorf("Speak to Me meta = %v", speak.Meta)
-	}
-	if speak.Meta["track"] != "1" {
-		t.Errorf("Speak to Me track = %q, want 1", speak.Meta["track"])
-	}
-	if speak.Meta["cover"] != "cover.jpg" {
-		t.Errorf("Speak to Me cover = %q, want cover.jpg", speak.Meta["cover"])
+	if track.Meta["track"] != "01" || track.Meta["track_title"] != "Speak to Me" {
+		t.Errorf("track number/title meta = %v", track.Meta)
 	}
 }
 
-func TestScanEbooks(t *testing.T) {
-	root := filepath.Join(buildFixture(t), "ebooks")
-	items, err := Scan(root, media.Ebook)
+// TestScanEbookMeta checks author, format and the optional collection.
+func TestScanEbookMeta(t *testing.T) {
+	items, err := Scan(filepath.Join(buildFixture(t), "ebooks"), media.Ebook)
 	if err != nil {
 		t.Fatalf("scan: %v", err)
 	}
-	if len(items) != 3 {
-		t.Fatalf("got %d ebooks, want 3: %v", len(items), items)
-	}
-	byTitle := titles(items)
-	dune, ok := byTitle["Dune"]
-	if !ok {
-		t.Fatalf("Dune not found: %v", items)
-	}
+	files := byBase(items)
+	dune := files["Dune.mobi"]
 	if dune.Meta["author"] != "Frank Herbert" || dune.Meta["format"] != "mobi" {
-		t.Errorf("Dune meta = %v", dune.Meta)
+		t.Errorf("dune meta = %v", dune.Meta)
 	}
-	sandman, ok := byTitle["Preludes and Nocturnes"]
-	if !ok {
-		t.Fatalf("Sandman collection entry not found: %v", items)
-	}
+	sandman := files["Preludes and Nocturnes.cbz"]
 	if sandman.Meta["collection"] != "The Sandman" || sandman.Meta["author"] != "Neil Gaiman" {
-		t.Errorf("Sandman meta = %v", sandman.Meta)
+		t.Errorf("sandman meta = %v", sandman.Meta)
 	}
 }
 
