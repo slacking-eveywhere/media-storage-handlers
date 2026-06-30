@@ -51,6 +51,10 @@ type Repo interface {
 	// Scan reads the folder from disk and replaces its stored items, returning
 	// the number of items written.
 	Scan(ctx context.Context, f Folder) (int, error)
+	// SuggestPaths returns up to a handful of directory paths matching prefix,
+	// used to assist path entry in the add-folder modal. Like AddFolder and
+	// Scan it may read the filesystem; the model never reads it directly.
+	SuggestPaths(ctx context.Context, prefix string) ([]string, error)
 }
 
 // Pane identifies the focused column.
@@ -308,25 +312,53 @@ func (m Model) handleModalInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 	case "tab":
 		m.modal.FocusedInput = (m.modal.FocusedInput + 1) % 3
+		m.afterFocusChange()
 		return m, nil
 
 	case "shift+tab":
 		m.modal.FocusedInput = (m.modal.FocusedInput + 2) % 3
+		m.afterFocusChange()
 		return m, nil
 
-	case "left", "h":
+	case "left":
 		if m.modal.FocusedInput == 2 {
 			m.modal.FocusedButton = modal.ButtonType((int(m.modal.FocusedButton) + 2) % 3)
 		}
 		return m, nil
 
-	case "right", "l":
+	case "right":
 		if m.modal.FocusedInput == 2 {
 			m.modal.FocusedButton = modal.ButtonType((int(m.modal.FocusedButton) + 1) % 3)
 		}
 		return m, nil
 
+	case "up":
+		if m.modal.FocusedInput == 1 && len(m.modal.Suggestions) > 0 {
+			if m.modal.SelectedSuggestion > 0 {
+				m.modal.SelectedSuggestion--
+			} else {
+				m.modal.SelectedSuggestion = -1
+			}
+		}
+		return m, nil
+
+	case "down":
+		if m.modal.FocusedInput == 1 && len(m.modal.Suggestions) > 0 {
+			if m.modal.SelectedSuggestion < len(m.modal.Suggestions)-1 {
+				m.modal.SelectedSuggestion++
+			}
+		}
+		return m, nil
+
 	case "enter":
+		// On the path field, enter accepts the highlighted suggestion (and lets
+		// the user drill deeper) rather than submitting the form.
+		if m.modal.FocusedInput == 1 && m.modal.SelectedSuggestion >= 0 &&
+			m.modal.SelectedSuggestion < len(m.modal.Suggestions) {
+			m.modal.PathInput = m.modal.Suggestions[m.modal.SelectedSuggestion]
+			m.refreshSuggestions()
+			return m, nil
+		}
 		if m.modal.FocusedInput == 2 {
 			return m.applyModal()
 		}
@@ -337,6 +369,7 @@ func (m Model) handleModalInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.modal.NameInput = m.modal.NameInput[:len(m.modal.NameInput)-1]
 		} else if m.modal.FocusedInput == 1 && len(m.modal.PathInput) > 0 {
 			m.modal.PathInput = m.modal.PathInput[:len(m.modal.PathInput)-1]
+			m.refreshSuggestions()
 		}
 		return m, nil
 
@@ -347,10 +380,37 @@ func (m Model) handleModalInput(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.modal.NameInput += msg.String()
 			case 1:
 				m.modal.PathInput += msg.String()
+				m.refreshSuggestions()
 			}
 		}
 	}
 	return m, nil
+}
+
+// afterFocusChange recomputes path suggestions when the path field gains focus
+// and clears them otherwise.
+func (m *Model) afterFocusChange() {
+	if m.modal.FocusedInput == 1 {
+		m.refreshSuggestions()
+		return
+	}
+	m.modal.Suggestions = nil
+	m.modal.SelectedSuggestion = -1
+}
+
+// refreshSuggestions queries the repository for directory suggestions matching
+// the current path input, capped at modal.MaxSuggestions.
+func (m *Model) refreshSuggestions() {
+	sugg, err := m.repo.SuggestPaths(m.ctx, m.modal.PathInput)
+	if err != nil {
+		logging.Warn("path suggestions for %q: %v", m.modal.PathInput, err)
+		sugg = nil
+	}
+	if len(sugg) > modal.MaxSuggestions {
+		sugg = sugg[:modal.MaxSuggestions]
+	}
+	m.modal.Suggestions = sugg
+	m.modal.SelectedSuggestion = -1
 }
 
 func (m Model) applyModal() (tea.Model, tea.Cmd) {

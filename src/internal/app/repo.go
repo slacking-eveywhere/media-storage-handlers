@@ -10,6 +10,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/slacking-eveywhere/media-storage-handler/internal/logging"
 	"github.com/slacking-eveywhere/media-storage-handler/internal/media"
@@ -95,4 +97,41 @@ func (r *Repo) Scan(ctx context.Context, f ui.Folder) (int, error) {
 	}
 	logging.Info("scan folder #%d: persisted %d items", f.ID, n)
 	return n, nil
+}
+
+// SuggestPaths returns up to five directory paths matching prefix, to assist
+// path entry in the add-folder modal. When prefix ends with a separator (or is
+// empty) it lists that directory's subdirectories; otherwise it completes the
+// last path component. Filesystem access here is deliberate and bounded, mirror
+// of AddFolder and Scan; an unreadable directory yields no suggestions rather
+// than an error.
+func (r *Repo) SuggestPaths(_ context.Context, prefix string) ([]string, error) {
+	dir, partial := prefix, ""
+	if prefix == "" {
+		dir = "."
+	} else if !strings.HasSuffix(prefix, string(os.PathSeparator)) {
+		dir, partial = filepath.Dir(prefix), filepath.Base(prefix)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		logging.Debug("suggest paths: read %s: %v", dir, err)
+		return nil, nil
+	}
+
+	partial = strings.ToLower(partial)
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if partial != "" && !strings.HasPrefix(strings.ToLower(e.Name()), partial) {
+			continue
+		}
+		out = append(out, filepath.Join(dir, e.Name()))
+		if len(out) == 5 {
+			break
+		}
+	}
+	return out, nil
 }

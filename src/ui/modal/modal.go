@@ -2,9 +2,8 @@
 package modal
 
 import (
-	"fmt"
-
 	"github.com/charmbracelet/lipgloss"
+
 	"github.com/slacking-eveywhere/media-storage-handler/ui/colors"
 )
 
@@ -17,6 +16,17 @@ const (
 	ButtonCreate
 )
 
+// MaxSuggestions caps how many path suggestions are offered at once.
+const MaxSuggestions = 5
+
+// contentHeight is the fixed number of text rows the modal body always
+// occupies, so the box never resizes as the suggestion list changes length:
+//
+//	title(1) + gap(1) + name label(1) + name field(3) + gap(1) +
+//	path label(1) + path field(3) + suggestions(MaxSuggestions+1) +
+//	gap(1) + buttons(3)
+const contentHeight = 1 + 1 + 1 + 3 + 1 + 1 + 3 + (MaxSuggestions + 1) + 1 + 3
+
 // Model represents the state of a modal dialog.
 type Model struct {
 	Title         string
@@ -24,178 +34,159 @@ type Model struct {
 	PathInput     string
 	FocusedInput  int // 0 = name, 1 = path, 2 = buttons
 	FocusedButton ButtonType
-	Width         int
-	Height        int
+
+	// Suggestions holds up to MaxSuggestions candidate paths for the path
+	// field; SelectedSuggestion indexes the highlighted one, or -1 for none.
+	Suggestions        []string
+	SelectedSuggestion int
+
+	Width int
 }
 
 // New creates a new modal model.
 func New(title string) Model {
 	return Model{
-		Title:         title,
-		NameInput:     "",
-		PathInput:     "",
-		FocusedInput:  0,
-		FocusedButton: ButtonCreate,
-		Width:         70,
-		Height:        20,
+		Title:              title,
+		FocusedInput:       0,
+		FocusedButton:      ButtonCreate,
+		SelectedSuggestion: -1,
+		Width:              64,
 	}
 }
 
-// Render renders the modal dialog.
+// Render renders the modal dialog. It draws on the terminal's own dark
+// background (no opaque fills) so it stays consistent with the rest of the TUI.
 func (m Model) Render() string {
-	// Colors from centralized color package
-	borderColor := colors.Pink
-	titleColor := colors.Purple
-	labelColor := colors.Blue
-	inputColor := colors.Foreground // Dark text for input
-	inputBorderColor := colors.Blue
-	buttonColor := colors.Green
-	buttonFocusColor := colors.Orange
+	inner := m.Width - 4 // content area inside the modal padding
 
-	// Title
-	titleStyle := lipgloss.NewStyle().
-		Foreground(titleColor).
-		Background(colors.Background).
+	title := lipgloss.NewStyle().
+		Foreground(colors.Purple).
 		Bold(true).
 		Align(lipgloss.Center).
-		Width(m.Width - 4)
+		Width(inner).
+		Render(m.Title)
 
-	title := titleStyle.Render(m.Title)
+	label := lipgloss.NewStyle().Foreground(colors.Blue).Bold(true)
 
-	// Input fields
-	labelStyle := lipgloss.NewStyle().
-		Foreground(labelColor).
-		Bold(true)
+	rows := []string{
+		title,
+		"",
+		label.Render("Name:"),
+		m.field(m.NameInput, "Enter a name…", inner, m.FocusedInput == 0),
+		"",
+		label.Render("Path:"),
+		m.field(m.PathInput, "Enter a path…", inner, m.FocusedInput == 1),
+		m.suggestionsBlock(inner),
+		"",
+		m.buttons(inner),
+	}
 
-	inputStyle := lipgloss.NewStyle().
-		Foreground(inputColor).
-		Width(m.Width - 14).
+	content := lipgloss.JoinVertical(lipgloss.Left, rows...)
+
+	return lipgloss.NewStyle().
+		Width(m.Width).
+		Height(contentHeight).
+		BorderStyle(lipgloss.ThickBorder()).
+		BorderForeground(colors.Pink).
+		Padding(1, 2).
+		Render(content)
+}
+
+// field renders a single bordered text input.
+func (m Model) field(value, placeholder string, inner int, focused bool) string {
+	style := lipgloss.NewStyle().
+		Width(inner-2).
+		Padding(0, 1).
 		BorderStyle(lipgloss.RoundedBorder()).
-		BorderForeground(inputBorderColor)
+		BorderForeground(colors.Border).
+		Foreground(colors.Foreground)
 
-	inputStyleFocused := inputStyle.Copy().
-		BorderForeground(borderColor).
-		Bold(true)
-
-	nameLabel := labelStyle.Render("Name:")
-	nameInputStr := m.NameInput
-
-	if nameInputStr == "" {
-		nameInputStr = "Enter profile name..."
+	text := value
+	switch {
+	case focused:
+		style = style.BorderForeground(colors.Pink)
+		text = value + "█"
+	case value == "":
+		style = style.Foreground(colors.Subtext)
+		text = placeholder
 	}
+	return style.Render(text)
+}
 
-	var nameField string
-	if m.FocusedInput == 0 {
-		nameField = inputStyleFocused.Render(nameInputStr + "█")
+// suggestionsBlock renders the path suggestion list. It always occupies exactly
+// MaxSuggestions+1 rows (one hint line plus one row per slot), padding with
+// blank lines, so the modal keeps a constant height regardless of how many
+// suggestions are available or whether the path field is focused.
+func (m Model) suggestionsBlock(inner int) string {
+	active := m.FocusedInput == 1 && len(m.Suggestions) > 0
+
+	lines := make([]string, 0, MaxSuggestions+1)
+	if active {
+		lines = append(lines, lipgloss.NewStyle().Foreground(colors.Subtext).Render("↑/↓ select · enter to use"))
 	} else {
-		nameField = inputStyle.Render(nameInputStr)
-	}
-	nameRow := fmt.Sprintf("%s %s", nameLabel, nameField)
-
-	pathLabel := labelStyle.Render("Path:")
-	pathInputStr := m.PathInput
-	if pathInputStr == "" {
-		pathInputStr = "Enter root path..."
+		lines = append(lines, "")
 	}
 
-	var pathField string
-	if m.FocusedInput == 1 {
-		pathField = inputStyleFocused.Render(pathInputStr + "█")
-	} else {
-		pathField = inputStyle.Render(pathInputStr)
+	for i := 0; i < MaxSuggestions; i++ {
+		if !active || i >= len(m.Suggestions) {
+			lines = append(lines, "")
+			continue
+		}
+		cursor := "  "
+		style := lipgloss.NewStyle().Foreground(colors.Foreground)
+		if i == m.SelectedSuggestion {
+			cursor = "▶ "
+			style = style.Foreground(colors.Yellow).Bold(true)
+		}
+		lines = append(lines, cursor+style.Render(truncatePath(m.Suggestions[i], inner-3)))
 	}
-	pathRow := fmt.Sprintf("%s %s", pathLabel, pathField)
+	return lipgloss.NewStyle().Width(inner).Render(lipgloss.JoinVertical(lipgloss.Left, lines...))
+}
 
-	// Buttons
-	buttonBaseStyle := lipgloss.NewStyle().
+// truncatePath shortens a path to at most max runes, keeping the more
+// meaningful tail and prefixing an ellipsis, so a long suggestion can never
+// wrap onto a second row and change the modal height.
+func truncatePath(s string, max int) string {
+	if max < 1 {
+		max = 1
+	}
+	r := []rune(s)
+	if len(r) <= max {
+		return s
+	}
+	if max == 1 {
+		return string(r[len(r)-1:])
+	}
+	return "…" + string(r[len(r)-(max-1):])
+}
+
+// buttons renders the Cancel / Delete / Create row.
+func (m Model) buttons(inner int) string {
+	onButtons := m.FocusedInput == 2
+
+	cancel := m.button("Cancel", onButtons && m.FocusedButton == ButtonCancel)
+	del := m.button("Delete", onButtons && m.FocusedButton == ButtonDelete)
+	create := m.button("Create", onButtons && m.FocusedButton == ButtonCreate)
+
+	row := lipgloss.JoinHorizontal(lipgloss.Top, cancel, del, create)
+	return lipgloss.NewStyle().Width(inner).Align(lipgloss.Center).Render(row)
+}
+
+func (m Model) button(text string, focused bool) string {
+	style := lipgloss.NewStyle().
 		Padding(0, 2).
 		MarginRight(2).
 		BorderStyle(lipgloss.RoundedBorder())
 
-	var cancelBtn, deleteBtn, createBtn string
-
-	if m.FocusedInput == 2 {
-		if m.FocusedButton == ButtonCancel {
-			cancelBtn = buttonBaseStyle.Copy().
-				Foreground(buttonFocusColor).
-				BorderForeground(buttonFocusColor).
-				Bold(true).
-				Render("[ Cancel ]")
-		} else {
-			cancelBtn = buttonBaseStyle.Copy().
-				Foreground(buttonColor).
-				BorderForeground(buttonColor).
-				Render("Cancel")
-		}
-
-		if m.FocusedButton == ButtonDelete {
-			deleteBtn = buttonBaseStyle.Copy().
-				Foreground(buttonFocusColor).
-				BorderForeground(buttonFocusColor).
-				Bold(true).
-				Render("[ Delete ]")
-		} else {
-			deleteBtn = buttonBaseStyle.Copy().
-				Foreground(buttonColor).
-				BorderForeground(buttonColor).
-				Render("Delete")
-		}
-
-		if m.FocusedButton == ButtonCreate {
-			createBtn = buttonBaseStyle.Copy().
-				Foreground(buttonFocusColor).
-				BorderForeground(buttonFocusColor).
-				Bold(true).
-				Render("[ Create ]")
-		} else {
-			createBtn = buttonBaseStyle.Copy().
-				Foreground(buttonColor).
-				BorderForeground(buttonColor).
-				Render("Create")
-		}
-	} else {
-		cancelBtn = buttonBaseStyle.Copy().
-			Foreground(buttonColor).
-			BorderForeground(buttonColor).
-			Render("Cancel")
-		deleteBtn = buttonBaseStyle.Copy().
-			Foreground(buttonColor).
-			BorderForeground(buttonColor).
-			Render("Delete")
-		createBtn = buttonBaseStyle.Copy().
-			Foreground(buttonColor).
-			BorderForeground(buttonColor).
-			Render("Create")
+	if focused {
+		return style.
+			Foreground(colors.Orange).
+			BorderForeground(colors.Orange).
+			Bold(true).
+			Render("[ " + text + " ]")
 	}
-
-	buttons := lipgloss.JoinHorizontal(lipgloss.Left, cancelBtn, deleteBtn, createBtn)
-	buttonsRow := lipgloss.NewStyle().
-		Width(m.Width - 4).
-		Align(lipgloss.Center).
-		Render(buttons)
-
-	// Assemble modal content
-	content := lipgloss.JoinVertical(
-		lipgloss.Left,
-		title,
-		"",
-		nameRow,
-		"",
-		pathRow,
-		"",
-		"",
-		buttonsRow,
-	)
-
-	// Modal box
-	modalStyle := lipgloss.NewStyle().
-		Width(m.Width).
-		BorderStyle(lipgloss.ThickBorder()).
-		BorderForeground(borderColor).
-		Background(colors.BackgroundLight).
-		Foreground(colors.Foreground).
-		Padding(1, 2).
-		Align(lipgloss.Center)
-
-	return modalStyle.Render(content)
+	return style.
+		Foreground(colors.Green).
+		BorderForeground(colors.Green).
+		Render(text)
 }

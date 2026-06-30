@@ -77,6 +77,36 @@ func (r *memRepo) Scan(_ context.Context, f Folder) (int, error) {
 	return len(items), nil
 }
 
+// SuggestPaths mirrors the production adapter: it lists matching subdirectories
+// on disk, the only filesystem read the modal relies on.
+func (r *memRepo) SuggestPaths(_ context.Context, prefix string) ([]string, error) {
+	dir, partial := prefix, ""
+	if prefix == "" {
+		dir = "."
+	} else if !strings.HasSuffix(prefix, string(os.PathSeparator)) {
+		dir, partial = filepath.Dir(prefix), filepath.Base(prefix)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil
+	}
+	partial = strings.ToLower(partial)
+	var out []string
+	for _, e := range entries {
+		if !e.IsDir() {
+			continue
+		}
+		if partial != "" && !strings.HasPrefix(strings.ToLower(e.Name()), partial) {
+			continue
+		}
+		out = append(out, filepath.Join(dir, e.Name()))
+		if len(out) == 5 {
+			break
+		}
+	}
+	return out, nil
+}
+
 // seededRepo returns a repo whose demo folders are already registered and
 // scanned, simulating a database that has been populated by `msh seed`.
 func seededRepo(t *testing.T, root string) *memRepo {
@@ -245,5 +275,74 @@ func TestTUITypeCycle(t *testing.T) {
 	m = send(t, m, "t")
 	if !strings.Contains(m.View(), "[movie]") {
 		t.Fatalf("expected type to cycle to movie\n%s", m.View())
+	}
+}
+
+// typeRunes feeds each rune of s into the model one keystroke at a time.
+func typeRunes(t *testing.T, m Model, s string) Model {
+	t.Helper()
+	for _, r := range s {
+		m = send(t, m, string(r))
+	}
+	return m
+}
+
+// TestModalAcceptsLetterL guards against navigation keys swallowing printable
+// characters in the text fields: 'l' (and 'h') must reach the inputs.
+func TestModalAcceptsLetterL(t *testing.T) {
+	m := sized(t, New(newMemRepo()))
+	m = send(t, m, "enter") // open the Add Folder modal on the name field
+
+	m = typeRunes(t, m, "hello world")
+	if m.modal.NameInput != "hello world" {
+		t.Fatalf("name input = %q, want %q (navigation keys swallowed l/h?)", m.modal.NameInput, "hello world")
+	}
+}
+
+// TestModalPathSuggestions drives the add-folder modal to the path field, types
+// a directory prefix and asserts the repository-backed suggestions surface,
+// capped at modal.MaxSuggestions.
+func TestModalPathSuggestions(t *testing.T) {
+	root := t.TempDir()
+	for _, sub := range []string{"alpha", "alpine", "beta", "gamma", "delta", "epsilon"} {
+		if err := os.MkdirAll(filepath.Join(root, sub), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m := sized(t, New(newMemRepo()))
+	m = send(t, m, "enter") // open modal (name field)
+	m = send(t, m, "tab")   // focus the path field
+	m = typeRunes(t, m, root+string(os.PathSeparator))
+
+	if len(m.modal.Suggestions) == 0 {
+		t.Fatalf("expected path suggestions for %q, got none", root)
+	}
+	if len(m.modal.Suggestions) > 5 {
+		t.Fatalf("suggestions not capped: got %d", len(m.modal.Suggestions))
+	}
+	var hasAlpha bool
+	for _, s := range m.modal.Suggestions {
+		if filepath.Base(s) == "alpha" {
+			hasAlpha = true
+		}
+	}
+	if !hasAlpha {
+		t.Fatalf("suggestions %v missing alpha", m.modal.Suggestions)
+	}
+
+	// Narrowing the prefix filters the list to matching directories.
+	m = typeRunes(t, m, "alp")
+	for _, s := range m.modal.Suggestions {
+		if !strings.HasPrefix(filepath.Base(s), "alp") {
+			t.Fatalf("suggestion %q does not match prefix alp", s)
+		}
+	}
+
+	// Selecting a suggestion fills the path input.
+	m = send(t, m, "down")
+	m = send(t, m, "enter")
+	if m.modal.PathInput == "" || !strings.HasPrefix(filepath.Base(m.modal.PathInput), "alp") {
+		t.Fatalf("accepting a suggestion did not fill the path: %q", m.modal.PathInput)
 	}
 }
