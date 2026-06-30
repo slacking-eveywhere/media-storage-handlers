@@ -21,6 +21,7 @@ import (
 
 	_ "github.com/lib/pq"
 
+	"github.com/slacking-eveywhere/media-storage-handler/internal/logging"
 	"github.com/slacking-eveywhere/media-storage-handler/internal/media"
 )
 
@@ -38,8 +39,10 @@ type Store struct {
 // Open establishes a connection pool against the given DSN. It does not create
 // the schema; call Init for that.
 func Open(dsn string) (*Store, error) {
+	logging.Debug("opening connection pool")
 	db, err := sql.Open("postgres", dsn)
 	if err != nil {
+		logging.Error("open database: %v", err)
 		return nil, fmt.Errorf("open database: %w", err)
 	}
 	db.SetMaxOpenConns(10)
@@ -49,22 +52,33 @@ func Open(dsn string) (*Store, error) {
 
 // Ping verifies that the database is reachable within the context deadline.
 func (s *Store) Ping(ctx context.Context) error {
-	return s.db.PingContext(ctx)
+	if err := s.db.PingContext(ctx); err != nil {
+		logging.Warn("ping failed: %v", err)
+		return err
+	}
+	return nil
 }
 
 // Close releases the underlying connection pool.
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	logging.Debug("closing connection pool")
+	return s.db.Close()
+}
 
 // Init ensures the schema (tables) and the stored routines (procedures.sql) are
 // loaded. It is idempotent and must succeed before the application reads or
 // writes any data.
 func (s *Store) Init(ctx context.Context) error {
+	logging.Debug("applying schema and stored routines")
 	if _, err := s.db.ExecContext(ctx, schema); err != nil {
+		logging.Error("apply schema: %v", err)
 		return fmt.Errorf("apply schema: %w", err)
 	}
 	if _, err := s.db.ExecContext(ctx, procedures); err != nil {
+		logging.Error("load stored procedures: %v", err)
 		return fmt.Errorf("load stored procedures: %w", err)
 	}
+	logging.Info("schema and stored routines loaded")
 	return nil
 }
 
@@ -110,9 +124,11 @@ func toPayload(items []media.Item) []itemPayload {
 // UpsertFolder inserts or updates a watched folder by its root path and returns
 // its identifier.
 func (s *Store) UpsertFolder(ctx context.Context, name, rootPath string, t media.Type) (int, error) {
+	logging.Debug("msh_upsert_folder name=%q path=%q type=%s", name, rootPath, t)
 	var id int
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT msh_upsert_folder($1, $2, $3)`, name, rootPath, string(t)).Scan(&id); err != nil {
+		logging.Error("upsert folder %q: %v", rootPath, err)
 		return 0, fmt.Errorf("upsert folder: %w", err)
 	}
 	return id, nil
@@ -120,9 +136,11 @@ func (s *Store) UpsertFolder(ctx context.Context, name, rootPath string, t media
 
 // Folders returns every watched folder ordered by name.
 func (s *Store) Folders(ctx context.Context) ([]Folder, error) {
+	logging.Debug("msh_list_folders")
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, name, root_path, media_type FROM msh_list_folders()`)
 	if err != nil {
+		logging.Error("list folders: %v", err)
 		return nil, fmt.Errorf("list folders: %w", err)
 	}
 	defer rows.Close()
@@ -134,18 +152,26 @@ func (s *Store) Folders(ctx context.Context) ([]Folder, error) {
 			typeStr string
 		)
 		if err := rows.Scan(&f.ID, &f.Name, &f.RootPath, &typeStr); err != nil {
+			logging.Error("scan folder: %v", err)
 			return nil, fmt.Errorf("scan folder: %w", err)
 		}
 		f.Type = media.Type(typeStr)
 		folders = append(folders, f)
 	}
-	return folders, rows.Err()
+	if err := rows.Err(); err != nil {
+		logging.Error("iterate folders: %v", err)
+		return nil, err
+	}
+	logging.Debug("listed %d folders", len(folders))
+	return folders, nil
 }
 
 // SetFolderType updates the media TYPE of a watched folder.
 func (s *Store) SetFolderType(ctx context.Context, folderID int, t media.Type) error {
+	logging.Debug("msh_set_folder_type id=%d type=%s", folderID, t)
 	if _, err := s.db.ExecContext(ctx,
 		`SELECT msh_set_folder_type($1, $2)`, folderID, string(t)); err != nil {
+		logging.Error("set folder #%d type: %v", folderID, err)
 		return fmt.Errorf("set folder type: %w", err)
 	}
 	return nil
@@ -153,16 +179,20 @@ func (s *Store) SetFolderType(ctx context.Context, folderID int, t media.Type) e
 
 // DeleteFolder removes a watched folder and, by cascade, its items.
 func (s *Store) DeleteFolder(ctx context.Context, folderID int) error {
+	logging.Debug("msh_delete_folder id=%d", folderID)
 	if _, err := s.db.ExecContext(ctx,
 		`SELECT msh_delete_folder($1)`, folderID); err != nil {
+		logging.Error("delete folder #%d: %v", folderID, err)
 		return fmt.Errorf("delete folder: %w", err)
 	}
+	logging.Info("deleted folder #%d", folderID)
 	return nil
 }
 
 // SaveItems upserts a folder and replaces its items. It returns the folder
 // identifier and the number of items written.
 func (s *Store) SaveItems(ctx context.Context, name, rootPath string, t media.Type, items []media.Item) (int, int, error) {
+	logging.Debug("save %d items for %q (%s)", len(items), name, t)
 	folderID, err := s.UpsertFolder(ctx, name, rootPath, t)
 	if err != nil {
 		return 0, 0, err
@@ -171,6 +201,7 @@ func (s *Store) SaveItems(ctx context.Context, name, rootPath string, t media.Ty
 	if err != nil {
 		return folderID, 0, err
 	}
+	logging.Info("saved %d items into folder #%d (%s)", n, folderID, name)
 	return folderID, n, nil
 }
 
@@ -178,13 +209,16 @@ func (s *Store) SaveItems(ctx context.Context, name, rootPath string, t media.Ty
 // so that files removed on disk disappear from the database after a rescan. It
 // returns the number of rows written.
 func (s *Store) ReplaceItems(ctx context.Context, folderID int, items []media.Item) (int, error) {
+	logging.Debug("msh_replace_items folder=%d count=%d", folderID, len(items))
 	payload, err := json.Marshal(toPayload(items))
 	if err != nil {
+		logging.Error("encode items for folder #%d: %v", folderID, err)
 		return 0, fmt.Errorf("encode items: %w", err)
 	}
 	var n int
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT msh_replace_items($1, $2::jsonb)`, folderID, payload).Scan(&n); err != nil {
+		logging.Error("replace items for folder #%d: %v", folderID, err)
 		return 0, fmt.Errorf("replace items: %w", err)
 	}
 	return n, nil
@@ -192,9 +226,11 @@ func (s *Store) ReplaceItems(ctx context.Context, folderID int, items []media.It
 
 // ItemsByFolder returns the stored items belonging to a folder, ordered by title.
 func (s *Store) ItemsByFolder(ctx context.Context, folderID int) ([]media.Item, error) {
+	logging.Debug("msh_items_by_folder id=%d", folderID)
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT media_type, title, path, size, mod_time, meta FROM msh_items_by_folder($1)`, folderID)
 	if err != nil {
+		logging.Error("list folder #%d items: %v", folderID, err)
 		return nil, fmt.Errorf("list folder items: %w", err)
 	}
 	defer rows.Close()
@@ -203,9 +239,11 @@ func (s *Store) ItemsByFolder(ctx context.Context, folderID int) ([]media.Item, 
 
 // ListByType returns every stored item of the given type ordered by title.
 func (s *Store) ListByType(ctx context.Context, t media.Type) ([]media.Item, error) {
+	logging.Debug("msh_items_by_type type=%s", t)
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT media_type, title, path, size, mod_time, meta FROM msh_items_by_type($1)`, string(t))
 	if err != nil {
+		logging.Error("list %s items: %v", t, err)
 		return nil, fmt.Errorf("list items: %w", err)
 	}
 	defer rows.Close()
@@ -222,15 +260,21 @@ func scanItems(rows *sql.Rows) ([]media.Item, error) {
 			metaJSON []byte
 		)
 		if err := rows.Scan(&typeStr, &it.Title, &it.Path, &it.Size, &it.ModTime, &metaJSON); err != nil {
+			logging.Error("scan item: %v", err)
 			return nil, fmt.Errorf("scan item: %w", err)
 		}
 		it.Type = media.Type(typeStr)
 		if len(metaJSON) > 0 {
 			if err := json.Unmarshal(metaJSON, &it.Meta); err != nil {
+				logging.Error("decode item meta: %v", err)
 				return nil, fmt.Errorf("decode meta: %w", err)
 			}
 		}
 		items = append(items, it)
 	}
-	return items, rows.Err()
+	if err := rows.Err(); err != nil {
+		logging.Error("iterate items: %v", err)
+		return nil, err
+	}
+	return items, nil
 }

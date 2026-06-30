@@ -12,12 +12,14 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/slacking-eveywhere/media-storage-handler/internal/logging"
 	"github.com/slacking-eveywhere/media-storage-handler/internal/media"
 )
 
 // Scan dispatches to the appropriate traversal strategy for the given type and
 // returns the discovered items sorted by title.
 func Scan(root string, t media.Type) ([]media.Item, error) {
+	logging.Debug("scanning %s as %s", root, t)
 	var (
 		items []media.Item
 		err   error
@@ -35,9 +37,11 @@ func Scan(root string, t media.Type) ([]media.Item, error) {
 		items, err = scanDocuments(root)
 	}
 	if err != nil {
+		logging.Error("scan %s: %v", root, err)
 		return nil, err
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Title < items[j].Title })
+	logging.Debug("scanned %s: %d items", root, len(items))
 	return items, nil
 }
 
@@ -46,6 +50,7 @@ func Scan(root string, t media.Type) ([]media.Item, error) {
 func readDir(path string) ([]os.DirEntry, error) {
 	entries, err := os.ReadDir(path)
 	if err != nil {
+		logging.Warn("read directory %s: %v", path, err)
 		return nil, err
 	}
 	return entries, nil
@@ -69,6 +74,7 @@ func scanMovies(root string) ([]media.Item, error) {
 
 		video, sub := mainVideo(dir)
 		if video == "" {
+			logging.Warn("movie folder %s has no video file; skipping", dir)
 			continue
 		}
 		stat, err := os.Stat(video)

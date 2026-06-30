@@ -18,6 +18,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
+	"github.com/slacking-eveywhere/media-storage-handler/internal/logging"
 	"github.com/slacking-eveywhere/media-storage-handler/internal/media"
 	"github.com/slacking-eveywhere/media-storage-handler/ui/colors"
 	"github.com/slacking-eveywhere/media-storage-handler/ui/footer"
@@ -86,6 +87,7 @@ type Model struct {
 // New builds a model backed by repo and loads the watched folders from the
 // database.
 func New(repo Repo) Model {
+	logging.Debug("building TUI model")
 	m := Model{
 		repo:          repo,
 		ctx:           context.Background(),
@@ -116,11 +118,13 @@ func (m Model) rowCount() int { return len(m.folders) + 1 }
 func (m *Model) loadFolders() {
 	folders, err := m.repo.Folders(m.ctx)
 	if err != nil {
+		logging.Error("load folders: %v", err)
 		m.loadErr = "database unavailable: " + err.Error()
 		m.folders = nil
 		m.items = nil
 		return
 	}
+	logging.Debug("loaded %d folders", len(folders))
 	m.loadErr = ""
 	m.folders = folders
 	if m.selected >= m.rowCount() {
@@ -143,6 +147,7 @@ func (m *Model) loadItems() {
 	}
 	items, err := m.repo.Items(m.ctx, m.folders[idx].ID)
 	if err != nil {
+		logging.Error("load items of folder #%d: %v", m.folders[idx].ID, err)
 		m.loadErr = err.Error()
 		return
 	}
@@ -249,13 +254,16 @@ func (m *Model) moveDown() {
 func (m *Model) scanSelected() {
 	idx := m.folderIndex()
 	if idx < 0 || idx >= len(m.folders) {
+		logging.Warn("scan requested with no folder selected")
 		return
 	}
 	n, err := m.repo.Scan(m.ctx, m.folders[idx])
 	if err != nil {
+		logging.Error("scan folder %q: %v", m.folders[idx].Name, err)
 		m.loadErr = err.Error()
 		return
 	}
+	logging.Info("scanned %d items from %q", n, m.folders[idx].Name)
 	m.status = fmt.Sprintf("scanned %d items from %s", n, m.folders[idx].Name)
 	m.loadItems()
 }
@@ -263,13 +271,16 @@ func (m *Model) scanSelected() {
 func (m *Model) cycleType() {
 	idx := m.folderIndex()
 	if idx < 0 || idx >= len(m.folders) {
+		logging.Warn("type cycle requested with no folder selected")
 		return
 	}
 	next := nextType(m.folders[idx].Type)
 	if err := m.repo.SetFolderType(m.ctx, m.folders[idx].ID, next); err != nil {
+		logging.Error("set folder %q type: %v", m.folders[idx].Name, err)
 		m.loadErr = err.Error()
 		return
 	}
+	logging.Info("folder %q type changed to %s", m.folders[idx].Name, next)
 	m.folders[idx].Type = next
 	m.status = "type changed; press 's' to rescan"
 	m.loadItems()
@@ -350,8 +361,10 @@ func (m Model) applyModal() (tea.Model, tea.Cmd) {
 	case modal.ButtonDelete:
 		if idx := m.editingFolder; idx >= 0 && idx < len(m.folders) {
 			if err := m.repo.DeleteFolder(m.ctx, m.folders[idx].ID); err != nil {
+				logging.Error("delete folder %q: %v", m.folders[idx].Name, err)
 				m.loadErr = err.Error()
 			} else {
+				logging.Info("folder %q removed", m.folders[idx].Name)
 				m.status = "folder removed"
 			}
 		}
@@ -365,10 +378,12 @@ func (m Model) applyModal() (tea.Model, tea.Cmd) {
 				t = m.folders[m.editingFolder].Type
 			}
 			if _, err := m.repo.AddFolder(m.ctx, m.modal.NameInput, m.modal.PathInput, t); err != nil {
+				logging.Error("add folder %q: %v", m.modal.PathInput, err)
 				m.loadErr = err.Error()
 				m.showModal = false
 				return m, nil
 			}
+			logging.Info("folder %q added at %q", m.modal.NameInput, m.modal.PathInput)
 			m.status = "folder added; press 's' to scan it"
 		}
 		m.showModal = false
