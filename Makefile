@@ -11,6 +11,7 @@ DATA_DIR     := tests/data_dir
 COMPOSE      := docker compose
 IMAGE        := media-storage-handler:latest
 DATABASE_URL ?= postgres://msh:msh@localhost:5432/msh?sslmode=disable
+LOG_FILE     ?= .logs/msh.log
 
 .DEFAULT_GOAL := help
 
@@ -81,6 +82,13 @@ test-integration: ## Run all tests including the postgres store test
 .PHONY: test-gui
 test-gui: ## Technical GUI smoke test driven from a script
 	./tests/gui_smoke.sh
+
+## ---------------------------------------------------------------- logs
+.PHONY: logs
+logs: ## Tail the application log file in real time
+	@mkdir -p $(dir $(LOG_FILE))
+	@touch $(LOG_FILE)
+	tail -f $(LOG_FILE)
 
 ## ---------------------------------------------------------------- docker
 DOCKER_DIR := docker
